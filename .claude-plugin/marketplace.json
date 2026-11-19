@@ -1,0 +1,19 @@
+{
+  "name": "claude-mods",
+  "description": "Claude Code mods: step-meter (step and token meter) and ptc (programmatic tool calling).",
+  "owner": {
+    "name": "JakobM7"
+  },
+  "plugins": [
+    {
+      "name": "step-meter",
+      "source": "./plugins/step-meter",
+      "description": "Shows total steps, turn number, input/output tokens and cache rate in the status line and footer."
+    },
+    {
+      "name": "ptc",
+      "source": "./plugins/ptc",
+      "description": "Programmatic tool calling: run_code runs a JS program that batches read/grep/edit/bash calls in a sandbox. English port of ptc-run (MIT, yadaz)."
+    }
+  ]
+}

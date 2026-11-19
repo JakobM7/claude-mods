@@ -1,0 +1,7 @@
+{
+  "name": "step-meter",
+  "version": "0.1.0",
+  "author": { "name": "JakobM7" },
+  "description": "Shows total steps and turn number in the status line, and input/output tokens and cache rate in the footer.",
+  "types": "./types/index.d.ts"
+}
