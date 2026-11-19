@@ -32,9 +32,17 @@ Deliver the correct, verified result in as few model steps as possible. A step i
 - Run long jobs in the background and wait for completion. Never busy-poll.
 - Keep this discipline late in the task, when the context is largest.
 
+## Step budget
+
+- Before the first tool call of a task, write one line: `Steps: N — <what each step does>`. N counts every model step until the verified answer, the answer included.
+- Budgets: answer from context 1. Read or search, then answer 2. One change with checks 2–3. Change across several files with checks 3–4. Plan more only with a reason in the plan line.
+- A step that does not finish the task must wait for named evidence. A step that only announces the next one is wasted.
+- When a step ends, recount the rest. If more remain than planned, write one line: `Steps: N→M, because <new evidence>`.
+- Never exceed the budget silently. Never add a step to read something you could have read in an earlier one.
+- End the final answer with `Steps: actual/planned`.
+
 ## Limits
 
-- Never trade correctness, tests, safety, approvals or usability for fewer steps.
 - Never invent results to parallelize. Run dependent mutations in order. Never blindly replay a partly executed batch: inspect its completed effects first.
 - After a failure, diagnose cause and effects, then repair in one focused program. A short explanation rides along with the next useful call.
 - Do the work yourself. Delegate only small, well-defined helpers with a clear net benefit.
