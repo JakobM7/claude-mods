@@ -18,9 +18,9 @@ export type Run = {
 declare module 'claude-code' {
   interface PluginState {
     ptc: {
-      runs: Shaped<Run[]>
-      runsOpen: Shaped<string[]>
-      runsPaneShown: Shaped<boolean>
+      runs: Run[]
+      runsOpen: string[]
+      runsPaneShown: boolean
     }
   }
 }

@@ -1,5 +1,4 @@
-import type { Register } from 'claude-code'
-import { atom, read, update } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 import type { Run, RunCall } from '../types'
 
 const RUNNER = __RUNNER__
@@ -361,10 +360,29 @@ const OUT_TAIL = 2000
 const CALLS_KEEP = 80
 const DRAW_BUDGET = 90000
 // Change a tag when the stored fields change: it declines what an earlier version stored.
-const runsAtom = atom({ plugin: 'ptc', key: 'runs' } as const, [], { shape: 'runs-1' })
-const runsOpenAtom = atom({ plugin: 'ptc', key: 'runsOpen' } as const, [], { shape: 'runs-open-1' })
-const runsShownAtom = atom({ plugin: 'ptc', key: 'runsPaneShown' } as const, false, { shape: 'runs-shown-1' })
-type Eng = Parameters<typeof update>[0]
+type Eng = EngineInterface
+// The pane's values live in $.state; each ref is spelled out literally because validate lists them from source.
+// Writes retry on a version miss so a run ending while another starts never loses either row.
+const getRuns = async ($: Eng): Promise<Run[]> => (await $.state.get({ plugin: 'ptc', key: 'runs' }))?.value ?? []
+const getOpen = async ($: Eng): Promise<string[]> => (await $.state.get({ plugin: 'ptc', key: 'runsOpen' }))?.value ?? []
+const updRuns = async ($: Eng, fn: (v: Run[]) => Run[]): Promise<void> => {
+  for (let i = 0; i < 8; i++) {
+    const cur = await $.state.get({ plugin: 'ptc', key: 'runs' })
+    if ((await $.state.set({ plugin: 'ptc', key: 'runs' }, fn(cur?.value ?? []), { ifVersion: cur?.version ?? 0 }))?.isSet !== false) return
+  }
+}
+const updOpen = async ($: Eng, fn: (v: string[]) => string[]): Promise<void> => {
+  for (let i = 0; i < 8; i++) {
+    const cur = await $.state.get({ plugin: 'ptc', key: 'runsOpen' })
+    if ((await $.state.set({ plugin: 'ptc', key: 'runsOpen' }, fn(cur?.value ?? []), { ifVersion: cur?.version ?? 0 }))?.isSet !== false) return
+  }
+}
+const updShown = async ($: Eng, fn: (v: boolean) => boolean): Promise<void> => {
+  for (let i = 0; i < 8; i++) {
+    const cur = await $.state.get({ plugin: 'ptc', key: 'runsPaneShown' })
+    if ((await $.state.set({ plugin: 'ptc', key: 'runsPaneShown' }, fn(cur?.value ?? false), { ifVersion: cur?.version ?? 0 }))?.isSet !== false) return
+  }
+}
 
 // A display formatter for the program text: a lexer that knows strings, template literals, regex literals and
 // comments, and a printer that breaks lines at statements and blocks and indents them. It only ever changes
@@ -715,10 +733,10 @@ const runStart = async ($: Eng, run: { id: string; title: string; code: string; 
       total: 0,
       ...(run.agentId ? { agentId: run.agentId } : {}),
     }
-    await update($, runsAtom, list => [...list.filter(r => r.id !== row.id), row].slice(-RUNS_KEEP))
+    await updRuns($, list => [...list.filter(r => r.id !== row.id), row].slice(-RUNS_KEEP))
     if (!autoOpen) return
     let first = false
-    await update($, runsShownAtom, shown => {
+    await updShown($, shown => {
       first = !shown
       return true
     })
@@ -731,7 +749,7 @@ const runStart = async ($: Eng, run: { id: string; title: string; code: string; 
 const runEnd = async ($: Eng, id: string, text: string, isError: boolean, trace?: { calls: RunCall[]; total: number }): Promise<void> => {
   try {
     const out = keepOut(cleanText(text))
-    await update($, runsAtom, list =>
+    await updRuns($, list =>
       list.map(r => (r.id === id ? { ...r, out, isError, isDone: true, ms: Date.now() - r.at, calls: trace ? trace.calls : r.calls, total: trace ? trace.total : r.total } : r)),
     )
   } catch (error) {
@@ -782,7 +800,7 @@ export const register: Register = (on, options) => {
     }
     // A run the previous module left unfinished (a reload mid-run) never reports back.
     try {
-      await update($, runsAtom, list => (list.some(r => !r.isDone) ? list.map(r => (r.isDone ? r : { ...r, isDone: true, isError: true, out: r.out || '(interrupted: the mod reloaded while the program ran)' })) : list))
+      await updRuns($, list => (list.some(r => !r.isDone) ? list.map(r => (r.isDone ? r : { ...r, isDone: true, isError: true, out: r.out || '(interrupted: the mod reloaded while the program ran)' })) : list))
     } catch (error) {
       debug($, 'runs pane: ' + messageOf(error))
     }
@@ -799,8 +817,8 @@ export const register: Register = (on, options) => {
     const { Box, Text, Button, Code } = $.ui.resolve(e) as unknown as Record<string, unknown>
     const props = e.props as unknown as { placement?: string; view?: { agentId?: string } }
     const view = props.view?.agentId
-    const runs = (await read($, runsAtom)).filter(r => r.agentId === view).slice().reverse()
-    const flipped = new Set(await read($, runsOpenAtom))
+    const runs = (await getRuns($)).filter(r => r.agentId === view).slice().reverse()
+    const flipped = new Set(await getOpen($))
     if (props.placement === 'widget') {
       const r = runs[0]
       return H(Box, { flexDirection: 'column' },
@@ -811,12 +829,12 @@ export const register: Register = (on, options) => {
     const head = runs.length === 0
       ? [H(Text, { dimColor: true }, 'No run_code programs yet.')]
       : [H(Text, { dimColor: true }, runs.length + (runs.length === 1 ? ' program' : ' programs') + ', newest first  '),
-         H(Button, { key: 'ptc-runs-clear', plain: true, dimColor: true, onPress: () => { void update($, runsAtom, () => []); void update($, runsOpenAtom, () => []) } }, 'Clear')]
+         H(Button, { key: 'ptc-runs-clear', plain: true, dimColor: true, onPress: () => { void updRuns($, () => []); void updOpen($, () => []) } }, 'Clear')]
     const kids: unknown[] = [H(Box, { flexDirection: 'row' }, ...head)]
     let budget = DRAW_BUDGET
     runs.forEach((r, n) => {
       const open = (n === 0) !== flipped.has(r.id)
-      const toggle = () => { void update($, runsOpenAtom, l => (l.includes(r.id) ? l.filter(x => x !== r.id) : [...l, r.id].slice(-100))) }
+      const toggle = () => { void updOpen($, l => (l.includes(r.id) ? l.filter(x => x !== r.id) : [...l, r.id].slice(-100))) }
       const parts: unknown[] = [
         H(Button, { key: 'ptc-run-' + r.id, plain: true, onPress: toggle },
           H(Text, { bold: true, wrap: 'wrap' }, (open ? '▾ ' : '▸ ') + r.title),

@@ -60,6 +60,7 @@ const PANE = {
   props: { title: 'ptc runs', isFocused: false, bodyColumns: 60, placement: 'dock', scroll: { offset: 0, bodyRows: 40 }, view: {} },
 } as const
 
+
 test('a run_code call shows in the pane with its tool calls, and the model never sees the trace', { timeoutMs: 20_000 }, async ($, on) => {
   const opened: unknown[] = []
   on('session.start', (_$, e: { cwd: string }) => ({ cwd: e.cwd }))
