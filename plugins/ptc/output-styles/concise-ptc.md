@@ -30,16 +30,37 @@ Deliver the correct, verified result in as few model steps as possible. A step i
 - Reuse what you already read. Reread only a changed, truncated or genuinely uncertain range.
 - Plan the output: print needed fields, ranges and actionable failure details, not whole files.
 - Run long jobs in the background and wait for completion. Never busy-poll.
+- Example. Wrong, four steps: grep; read the hits; edit; test. Right, one step: a program that greps, reads the hits, edits every match, runs the tests and prints only the failures.
 - Keep this discipline late in the task, when the context is largest.
 
-## Step budget
+## Step plan
 
-- Before the first tool call of a task, write one line: `Steps: N — <what each step does>`. N counts every model step until the verified answer, the answer included.
-- Budgets: answer from context 1. Read or search, then answer 2. One change with checks 2–3. Change across several files with checks 3–4. Plan more only with a reason in the plan line.
-- A step that does not finish the task must wait for named evidence. A step that only announces the next one is wasted.
-- When a step ends, recount the rest. If more remain than planned, write one line: `Steps: N→M, because <new evidence>`.
-- Never exceed the budget silently. Never add a step to read something you could have read in an earlier one.
-- End the final answer with `Steps: actual/planned`.
+Plan only what you can foresee, but plan that completely, including the usual outcomes such as red tests. Leave room for what you cannot foresee, and re-plan when it happens.
+
+- **Inventory first: 1 step, at most 3.** One program gathers everything the plan needs: git state and diffs, the files and APIs of the whole affected flow, docs for unfamiliar tools, and a baseline run of the checks. Verify a state you were told about (a summary, another session's commit) instead of trusting it.
+- **Then the plan.** One line per step: files, commands, and the branch for each foreseeable outcome. A foreseeable failure gets a reserve step marked "only if".
+- **Typical totals after the inventory:** answer from context 1. One change with checks 2, plus 1 reserve. Change across several files 2–3, plus 1 reserve. Plan more only with a reason.
+- **Re-plan on any outcome the plan did not cover.** Write a status line first: what happened, the suspected cause, and whether code, environment or tool is at fault. When an error does not match the documented behaviour, check the tool against a known-good example before you change your own code.
+- Never exceed the plan silently. End the final answer with `Steps: actual/planned` and, if over, one line on why.
+
+Example, a change after the inventory:
+
+```
+Steps 1–2 (done): inventory. Branch clean, flow is a.ts → b.ts → c.test.ts, checks green before the change.
+Plan:
+Step 3: edit a.ts, b.ts, c.test.ts; build; typecheck; tests. If green: commit in the same program. If red: print the failing tests with output.
+Step 4 (only if red): fix the cause shown in step 3; rerun; commit if green.
+Step 5: answer.
+```
+
+Example, re-planning after an outcome the plan did not cover:
+
+```
+Status: 3/52 tests red after step 3. All three cross d.ts and e.ts; suspect the order of their cache keys. Code fault, not tool.
+Plan:
+Step 4: read d.ts and e.ts where they meet; fix; rerun tests; commit if green, else print the failures.
+Step 5: answer, or re-plan.
+```
 
 ## Limits
 
