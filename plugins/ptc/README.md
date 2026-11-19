@@ -38,3 +38,7 @@ English port of [ptc-run](https://github.com/wdsewdser-bit/claude-code-mods/tree
 ## Development
 
 Edit `src/runner.js`, `src/broker.js` or `src/register.tpl.ts`, then run `node build.cjs` to regenerate `hooks/register.ts`. Tests: `node --test tests/` and `claude plugin test .`.
+
+## Output style
+
+The plugin ships the output style `concise-ptc` (shown as `ptc:concise-ptc`): concise answers plus rules for bundling as many steps as possible into one `run_code` program. Select it with `/output-style` or set `"outputStyle": "ptc:concise-ptc"` in `settings.json`. It keeps Claude Code's coding instructions.
