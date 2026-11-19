@@ -2243,6 +2243,43 @@ lib.def = (name, source, doc, opts) => {
 // ---------- run user code ----------
 for (const k of Object.keys(tools)) if (k !== "dsh" && !(input.dsh && k in dsh)) tools[k] = guard(tools[k]);
 tools.root = cwd; // the base directory for relative paths, grep/glob and bash; set via the run_code root parameter
+// Trace for the hook's runs pane (input.trace, set by the hook only): each top-level tools.* call as {t, a, ms, ok}.
+// Calls a tool makes through another tool are not counted twice. The trace rides after the output behind a record
+// separator; the hook strips it before the model sees the result, so it never counts against maxChars.
+const TRACE = [], TRACE_MAX = 200;
+let traceDepth = 0, traceTotal = 0;
+const traceArg = (name, a) => {
+  try {
+    const o = a[0];
+    let s = "";
+    if (name === "peek") s = String(a[0]) + " /" + String(a[1]) + "/";
+    else if (typeof o === "string") s = o;
+    else if (o && typeof o === "object") {
+      if (name === "batch") s = String(o.action || "plan") + (Array.isArray(o.operations) ? " " + o.operations.length + " ops" : "") + (o.id ? " " + o.id : "");
+      else if ((name === "grep" || name === "glob" || name === "replace") && typeof o.pattern === "string") s = o.pattern + (o.glob ? " " + o.glob : "") + (o.path ? " in " + o.path : "");
+      else { const v = o.command !== undefined ? o.command : o.path !== undefined ? o.path : o.pattern !== undefined ? o.pattern : o.id !== undefined ? o.id : o.action; s = typeof v === "string" ? v : v === undefined ? "" : JSON.stringify(v); }
+    }
+    return String(s).replace(/\s+/g, " ").trim().slice(0, 160);
+  } catch { return ""; }
+};
+const traced = (name, fn) => (...a) => {
+  if (traceDepth > 0) return fn(...a);
+  traceDepth++;
+  const t0 = Date.now();
+  let ok = true;
+  try {
+    const r = fn(...a);
+    if (r && typeof r === "object" && typeof r.code === "number" && r.code !== 0) ok = false;
+    return r;
+  } catch (e) { ok = false; throw e; }
+  finally {
+    traceDepth--;
+    traceTotal++;
+    if (TRACE.length < TRACE_MAX) TRACE.push({ t: name, a: traceArg(name, a), ms: Date.now() - t0, ok });
+  }
+};
+if (input.trace === true) for (const k of Object.keys(tools)) if (typeof tools[k] === "function" && k !== "help") tools[k] = traced(k, tools[k]);
+const traceTail = () => input.trace === true ? NL + "\u001ePTC-TRACE:" + JSON.stringify({ v: 1, n: traceTotal, calls: TRACE }) + "\u001e" : "";
 const AF = Object.getPrototypeOf(async function () {}).constructor;
 (async () => {
   let out, err;
@@ -2293,5 +2330,5 @@ const AF = Object.getPrototypeOf(async function () {}).constructor;
       "Output truncated (limit " + MAX + " chars): read only the missing part: ref.text(\"" + id + "\", {from: " + headEnd + ", to: " + tailStart + "}) returns the omitted middle; or print less; if you really need it all at once, pass maxChars:N (max 50000)";
   }
   ddSave();
-  process.stdout.write(text || "(run_code completed with no output)", () => { closeLog(); process.exit(err ? 2 : 0); });
+  process.stdout.write((text || "(run_code completed with no output)") + traceTail(), () => { closeLog(); process.exit(err ? 2 : 0); });
 })();

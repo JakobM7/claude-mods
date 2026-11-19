@@ -1,4 +1,6 @@
 import type { Register } from 'claude-code'
+import { atom, read, update } from 'claude-code'
+import type { Run, RunCall } from '../types'
 
 const RUNNER = __RUNNER__
 // Read-only mode (PTC_READONLY=1): the hook starts this broker instead of the runner; the broker runs the runner
@@ -348,8 +350,399 @@ let nudgeState: NudgeState = newNudgeState()
 /** The reminder the last main-session request earned, waiting for its batch to end. */
 let pendingRemind: string | undefined
 
+// ---------- runs pane: every run_code program with its code, tool calls and output ----------
+// Display only: nothing here changes what the model sees. The runner reports its tool calls behind a record separator
+// (payload trace:true), the hook strips them off and keeps the last runs in $.state for the pane.
+const RUNS_PANE = 'ptc-runs'
+const RUNS_KEEP = 25
+const CODE_KEEP = 12000
+const OUT_HEAD = 4000
+const OUT_TAIL = 2000
+const CALLS_KEEP = 80
+const DRAW_BUDGET = 90000
+// Change a tag when the stored fields change: it declines what an earlier version stored.
+const runsAtom = atom({ plugin: 'ptc', key: 'runs' } as const, [], { shape: 'runs-1' })
+const runsOpenAtom = atom({ plugin: 'ptc', key: 'runsOpen' } as const, [], { shape: 'runs-open-1' })
+const runsShownAtom = atom({ plugin: 'ptc', key: 'runsPaneShown' } as const, false, { shape: 'runs-shown-1' })
+type Eng = Parameters<typeof update>[0]
+
+// A display formatter for the program text: a lexer that knows strings, template literals, regex literals and
+// comments, and a printer that breaks lines at statements and blocks and indents them. It only ever changes
+// whitespace; when the result differs from the source in anything but whitespace, the source is shown as written.
+type FTok = { k: 'ws' | 'nl' | 'com' | 'str' | 'tpl' | 're' | 'num' | 'id' | 'p'; v: string }
+const BT = '\x60'
+const RE_AFTER = new Set(['return', 'typeof', 'case', 'do', 'else', 'in', 'of', 'new', 'delete', 'void', 'throw', 'yield', 'await', 'instanceof'])
+const PUNCT = ['>>>=', '...', '===', '!==', '**=', '<<=', '>>=', '>>>', '&&=', '||=', '??=', '=>', '==', '!=', '<=', '>=', '&&', '||', '??', '?.', '++', '--', '+=', '-=', '*=', '/=', '%=', '&=', '|=', '^=', '**', '<<', '>>']
+const skipQuoted = (s: string, i: number): number => {
+  const q = s[i]
+  let j = i + 1
+  while (j < s.length && s[j] !== q && s[j] !== '\n') j += s[j] === '\\' ? 2 : 1
+  return Math.min(s.length, j + 1)
+}
+const skipTemplate = (s: string, i: number): number => {
+  let j = i + 1
+  while (j < s.length) {
+    const c = s[j]
+    if (c === '\\') { j += 2; continue }
+    if (c === BT) return j + 1
+    if (c === '$' && s[j + 1] === '{') {
+      j += 2
+      let depth = 1
+      while (j < s.length && depth > 0) {
+        const d = s[j]
+        if (d === '"' || d === "'") { j = skipQuoted(s, j); continue }
+        if (d === BT) { j = skipTemplate(s, j); continue }
+        if (d === '{') depth++
+        else if (d === '}') depth--
+        j++
+      }
+      continue
+    }
+    j++
+  }
+  return s.length
+}
+const lexJs = (s: string): FTok[] => {
+  const out: FTok[] = []
+  let last: FTok | undefined
+  const push = (t: FTok) => {
+    out.push(t)
+    if (t.k !== 'ws' && t.k !== 'nl' && t.k !== 'com') last = t
+  }
+  let i = 0
+  while (i < s.length) {
+    const c = s[i] as string
+    if (c === '\n') { push({ k: 'nl', v: '\n' }); i++; continue }
+    if (/[ \t\r\f\v]/.test(c)) {
+      let j = i + 1
+      while (j < s.length && /[ \t\r\f\v]/.test(s[j] as string)) j++
+      push({ k: 'ws', v: ' ' })
+      i = j
+      continue
+    }
+    if (c === '/' && s[i + 1] === '/') {
+      let j = s.indexOf('\n', i)
+      if (j < 0) j = s.length
+      push({ k: 'com', v: s.slice(i, j).replace(/\s+$/, '') })
+      i = j
+      continue
+    }
+    if (c === '/' && s[i + 1] === '*') {
+      const e = s.indexOf('*/', i + 2)
+      const j = e < 0 ? s.length : e + 2
+      push({ k: 'com', v: s.slice(i, j) })
+      i = j
+      continue
+    }
+    if (c === '"' || c === "'") { const j = skipQuoted(s, i); push({ k: 'str', v: s.slice(i, j) }); i = j; continue }
+    if (c === BT) { const j = skipTemplate(s, i); push({ k: 'tpl', v: s.slice(i, j) }); i = j; continue }
+    if (c === '/' && (last === undefined || (last.k === 'p' && !/^[)\]}]$/.test(last.v)) || (last.k === 'id' && RE_AFTER.has(last.v)))) {
+      let j = i + 1
+      let cls = false
+      while (j < s.length && s[j] !== '\n') {
+        const d = s[j]
+        if (d === '\\') { j += 2; continue }
+        if (d === '[') cls = true
+        else if (d === ']') cls = false
+        else if (d === '/' && !cls) break
+        j++
+      }
+      j = Math.min(s.length, j + 1)
+      while (j < s.length && /[a-z]/i.test(s[j] as string)) j++
+      push({ k: 're', v: s.slice(i, j) })
+      i = j
+      continue
+    }
+    if (/[0-9]/.test(c) || (c === '.' && /[0-9]/.test(s[i + 1] ?? ''))) {
+      let j = i + 1
+      while (j < s.length && /[0-9A-Za-z_.]/.test(s[j] as string)) j++
+      push({ k: 'num', v: s.slice(i, j) })
+      i = j
+      continue
+    }
+    if (/[A-Za-z_$#@\u0080-\uffff]/.test(c)) {
+      let j = i + 1
+      while (j < s.length && /[A-Za-z0-9_$\u0080-\uffff]/.test(s[j] as string)) j++
+      push({ k: 'id', v: s.slice(i, j) })
+      i = j
+      continue
+    }
+    let m = c
+    for (const q of PUNCT) if (s.startsWith(q, i)) { m = q; break }
+    push({ k: 'p', v: m })
+    i += m.length
+  }
+  return out
+}
+type FEntry = { kind: 'block' | 'obj' | 'inline' | 'paren'; base: number; q: number }
+const SPACED = new Set(['=', '==', '===', '!=', '!==', '=>', '+=', '-=', '*=', '/=', '%=', '**=', '&&=', '||=', '??=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '&&', '||', '??', '<', '>', '<=', '>=', '%', '**'])
+const BLOCK_KW = new Set(['if', 'for', 'while', 'switch', 'catch', 'with'])
+const OBJ_BEFORE = new Set(['(', ',', '=', ':', '[', '?', '||', '&&', '??', '...'])
+const isValueEnd = (t: FTok | undefined): boolean =>
+  t !== undefined && ((t.k === 'id' && !RE_AFTER.has(t.v)) || t.k === 'num' || t.k === 'str' || t.k === 'tpl' || t.k === 're' || (t.k === 'p' && /^[)\]}]$/.test(t.v)))
+const matchBrace = (toks: FTok[], i: number): number => {
+  let d = 0
+  for (let j = i; j < toks.length; j++) {
+    const t = toks[j] as FTok
+    if (t.k !== 'p') continue
+    if (t.v === '{') d++
+    else if (t.v === '}') { d--; if (d === 0) return j }
+  }
+  return -1
+}
+const isShortGroup = (toks: FTok[], from: number, to: number): boolean => {
+  let len = 0
+  for (let j = from + 1; j < to; j++) {
+    const t = toks[j] as FTok
+    if (t.k === 'nl' || t.k === 'com' || (t.k === 'p' && t.v === ';')) return false
+    len += t.v.length
+    if (len > 72) return false
+  }
+  return true
+}
+const formatJs = (src: string): string => {
+  if (src.length > 200000) return src
+  try {
+    const toks = lexJs(src)
+    const lines: string[] = []
+    const stack: FEntry[] = []
+    let line = ''
+    let lvl = 0
+    let space = false
+    let nlRun = 0
+    let rootQ = 0
+    let prev: FTok | undefined
+    const top = (): FEntry | undefined => stack[stack.length - 1]
+    const inInline = () => stack.some(x => x.kind === 'inline')
+    const flush = () => {
+      if (line !== '') lines.push('  '.repeat(lvl) + line)
+      line = ''
+      space = false
+    }
+    const add = (v: string, before: boolean | undefined, lineLvl?: number) => {
+      if (line === '') {
+        const t = top()
+        lvl = lineLvl ?? (t ? t.base + 1 : 0)
+        line = v
+      } else {
+        const glue = before === true || (before === undefined && space && !/(?:[([.]|\?\.)$/.test(line))
+        line += (glue ? ' ' : '') + v
+      }
+      space = false
+    }
+    for (let i = 0; i < toks.length; i++) {
+      const t = toks[i] as FTok
+      const tp = top()
+      if (t.k === 'ws') { space = true; continue }
+      if (t.k === 'nl') {
+        if (inInline()) { space = true; continue }
+        nlRun++
+        if (line !== '') flush()
+        else if (nlRun >= 2 && lines.length > 0 && lines[lines.length - 1] !== '') lines.push('')
+        continue
+      }
+      nlRun = 0
+      if (t.k === 'com') {
+        add(t.v, line === '' ? undefined : true)
+        if (t.v.startsWith('//')) flush()
+        continue
+      }
+      if (t.k === 'p') {
+        const v = t.v
+        if (v === '{') {
+          const objish = prev !== undefined && ((prev.k === 'p' && OBJ_BEFORE.has(prev.v)) || (prev.k === 'id' && (prev.v === 'return' || prev.v === 'yield')))
+          let kind: FEntry['kind'] = objish ? 'obj' : 'block'
+          if (objish) {
+            const end = matchBrace(toks, i)
+            if (end > 0 && isShortGroup(toks, i, end)) kind = 'inline'
+          }
+          add('{', prev !== undefined && prev.k === 'p' && (prev.v === '(' || prev.v === '[') ? false : kind === 'block' ? true : undefined)
+          stack.push({ kind, base: lvl, q: 0 })
+          if (kind !== 'inline' && !inInline()) flush()
+          prev = t
+          continue
+        }
+        if (v === '}') {
+          const ent = stack.pop()
+          if (ent !== undefined && ent.kind !== 'inline' && !inInline()) {
+            flush()
+            add('}', false, ent.base)
+            let j = i + 1
+            let sawNl = false
+            while (j < toks.length && ((toks[j] as FTok).k === 'ws' || (toks[j] as FTok).k === 'nl')) { if ((toks[j] as FTok).k === 'nl') sawNl = true; j++ }
+            const nx = toks[j]
+            const glue = nx !== undefined && !sawNl && ((nx.k === 'p' && [')', ']', ',', ';', '.', '?.'].includes(nx.v)) || (nx.k === 'id' && ['else', 'catch', 'finally', 'while'].includes(nx.v)))
+            if (!glue && nx !== undefined && !sawNl) flush()
+          } else add('}', undefined)
+          prev = t
+          continue
+        }
+        if (v === '(' || v === '[') {
+          let before: boolean | undefined
+          if (prev !== undefined && prev.k === 'id' && BLOCK_KW.has(prev.v)) before = true
+          else if (v === '[' ? isValueEnd(prev) : prev !== undefined && ((prev.k === 'id' && !RE_AFTER.has(prev.v) && prev.v !== 'async' && prev.v !== 'function') || (prev.k === 'p' && /^[)\]]$/.test(prev.v)))) before = false
+          add(v, before)
+          stack.push({ kind: 'paren', base: lvl, q: 0 })
+          prev = t
+          continue
+        }
+        if (v === ')' || v === ']') {
+          const ent = stack.pop()
+          add(v, false, ent?.base)
+          prev = t
+          continue
+        }
+        const breaks = !inInline() && (tp === undefined || tp.kind === 'block')
+        if (v === ';') {
+          add(';', false)
+          if (breaks) flush()
+          else space = true
+          prev = t
+          continue
+        }
+        if (v === ',') {
+          add(',', false)
+          if (tp !== undefined && tp.kind === 'obj' && !inInline()) flush()
+          else space = true
+          prev = t
+          continue
+        }
+        if (v === '?') {
+          if (tp) tp.q++
+          else rootQ++
+          add('?', true)
+          space = true
+          prev = t
+          continue
+        }
+        if (v === ':') {
+          const q = tp ? tp.q : rootQ
+          if (q > 0) {
+            if (tp) tp.q--
+            else rootQ--
+            add(':', true)
+          } else add(':', false)
+          space = true
+          prev = t
+          continue
+        }
+        if (v === '.' || v === '?.') { add(v, false); prev = t; continue }
+        if (SPACED.has(v) || ((v === '+' || v === '-' || v === '/' || v === '*') && isValueEnd(prev) && !(prev !== undefined && prev.k === 'id' && prev.v === 'function'))) {
+          add(v, true)
+          space = true
+          prev = t
+          continue
+        }
+        add(v, undefined)
+        prev = t
+        continue
+      }
+      add(t.v, prev !== undefined && prev.k === 'p' && prev.v === '}' && t.k === 'id' ? true : undefined)
+      prev = t
+    }
+    flush()
+    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    const out = lines.join('\n')
+    const bare = (x: string) => x.replace(/\s+/g, '')
+    return bare(out) === bare(src) ? out : src
+  } catch {
+    return src
+  }
+}
+
+/** Control characters other than tab and newline would make the pane's tree invalid. */
+const cleanText = (s: string): string =>
+  String(s).replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]/g, '').replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '')
+const TRACE_MARK = '\u001ePTC-TRACE:'
+/** Splits the runner's trace off its output; output without one comes back unchanged. */
+const splitTrace = (out: string): { text: string; calls: RunCall[]; total: number } => {
+  const at = out.lastIndexOf(TRACE_MARK)
+  if (at < 0) return { text: out, calls: [], total: 0 }
+  const end = out.indexOf('\u001e', at + TRACE_MARK.length)
+  const json = out.slice(at + TRACE_MARK.length, end < 0 ? out.length : end)
+  const text = out.slice(0, at).replace(/\n$/, '') + (end < 0 ? '' : out.slice(end + 1))
+  try {
+    const d = JSON.parse(json) as { n?: unknown; calls?: unknown }
+    const raw = Array.isArray(d.calls) ? d.calls : []
+    const calls: RunCall[] = []
+    for (const c of raw.slice(0, CALLS_KEEP)) {
+      if (c === null || typeof c !== 'object') continue
+      const o = c as Record<string, unknown>
+      calls.push({ t: cleanText(String(o['t'] ?? '?')).slice(0, 40), a: cleanText(String(o['a'] ?? '')).slice(0, 160), ms: typeof o['ms'] === 'number' ? Math.max(0, Math.round(o['ms'])) : 0, ok: o['ok'] !== false })
+    }
+    return { text, calls, total: typeof d.n === 'number' ? Math.max(d.n, calls.length) : calls.length }
+  } catch {
+    return { text, calls: [], total: 0 }
+  }
+}
+const fmtMs = (ms: number): string => (ms < 1000 ? ms + ' ms' : ms < 60000 ? (ms / 1000).toFixed(1) + ' s' : Math.floor(ms / 60000) + ' min ' + Math.round((ms % 60000) / 1000) + ' s')
+const clock = (at: number): string => {
+  const d = new Date(at)
+  const two = (n: number) => (n < 10 ? '0' : '') + n
+  return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds())
+}
+const runStatus = (r: Run): string => (r.isDone ? (r.isError ? '✗ ' : '✓ ') + fmtMs(r.ms) : '… running') + ' · ' + clock(r.at)
+/** One line naming the tools a run called: "read ×3 · grep · sh ×2", failures counted at the end. */
+const callSummary = (r: Run): string => {
+  if (!r.isDone && r.total === 0) return 'running…'
+  if (r.total === 0) return 'no tool calls'
+  const counts = new Map<string, number>()
+  let failed = 0
+  for (const c of r.calls) {
+    counts.set(c.t, (counts.get(c.t) ?? 0) + 1)
+    if (!c.ok) failed++
+  }
+  const parts = [...counts].map(([t, n]) => (n > 1 ? t + ' ×' + n : t))
+  const more = r.total - r.calls.length
+  return parts.join(' · ') + (more > 0 ? ' · +' + more : '') + (failed > 0 ? '  ✗ ' + failed + ' failed' : '')
+}
+const keepOut = (s: string): string =>
+  s.length <= OUT_HEAD + OUT_TAIL ? s : s.slice(0, OUT_HEAD) + '\n… (' + (s.length - OUT_HEAD - OUT_TAIL) + ' chars not kept here) …\n' + s.slice(-OUT_TAIL)
+/** Records a program that is starting; opens the pane the first time in a session (unless turned off). Never throws. */
+const runStart = async ($: Eng, run: { id: string; title: string; code: string; agentId?: string }, autoOpen: boolean): Promise<void> => {
+  try {
+    const code = cleanText(formatJs(String(run.code ?? '')))
+    const row: Run = {
+      id: run.id,
+      at: Date.now(),
+      title: cleanText(String(run.title ?? '')).replace(/\s+/g, ' ').trim().slice(0, 200) || 'run_code',
+      code: code.length > CODE_KEEP ? code.slice(0, CODE_KEEP) + '\n// … ' + (code.length - CODE_KEEP) + ' more chars' : code,
+      out: '',
+      isError: false,
+      isDone: false,
+      ms: 0,
+      calls: [],
+      total: 0,
+      ...(run.agentId ? { agentId: run.agentId } : {}),
+    }
+    await update($, runsAtom, list => [...list.filter(r => r.id !== row.id), row].slice(-RUNS_KEEP))
+    if (!autoOpen) return
+    let first = false
+    await update($, runsShownAtom, shown => {
+      first = !shown
+      return true
+    })
+    if (first) void ($ as unknown as { ui: { open: (o: { id: string; title: string }) => Promise<unknown> } }).ui.open({ id: RUNS_PANE, title: 'ptc runs' }).catch(() => undefined)
+  } catch (error) {
+    debug($, 'runs pane: ' + messageOf(error))
+  }
+}
+/** Records a program's end: what the model got (trace already stripped) and the tool calls. Never throws. */
+const runEnd = async ($: Eng, id: string, text: string, isError: boolean, trace?: { calls: RunCall[]; total: number }): Promise<void> => {
+  try {
+    const out = keepOut(cleanText(text))
+    await update($, runsAtom, list =>
+      list.map(r => (r.id === id ? { ...r, out, isError, isDone: true, ms: Date.now() - r.at, calls: trace ? trace.calls : r.calls, total: trace ? trace.total : r.total } : r)),
+    )
+  } catch (error) {
+    debug($, 'runs pane: ' + messageOf(error))
+  }
+}
+
 export const register: Register = (on, options) => {
   const opts = (options ?? {}) as Readonly<Record<string, unknown>>
+  // Opens the runs pane at the first run_code of a session; /ptc-runs opens it at any time.
+  const runsPaneAuto = opts['runsPane'] !== false
   on('session.start', async ($, e, next) => {
     const sdkInPrompt = (await $.env.get('PTC_SDK_IN_PROMPT')) === '1'
     const ro = (await $.env.get('PTC_READONLY')) === '1'
@@ -382,7 +775,71 @@ export const register: Register = (on, options) => {
         required: ['description', 'code'],
       },
     })
+    try {
+      await $.command.register({ name: 'ptc-runs', description: 'Show the run_code programs of this session: code, tool calls and output' })
+    } catch (error) {
+      debug($, 'command.register: ' + messageOf(error))
+    }
+    // A run the previous module left unfinished (a reload mid-run) never reports back.
+    try {
+      await update($, runsAtom, list => (list.some(r => !r.isDone) ? list.map(r => (r.isDone ? r : { ...r, isDone: true, isError: true, out: r.out || '(interrupted: the mod reloaded while the program ran)' })) : list))
+    } catch (error) {
+      debug($, 'runs pane: ' + messageOf(error))
+    }
     return next(e)
+  })
+
+  on('command.run', { command: 'ptc-runs' }, async $ => {
+    await $.ui.open({ id: RUNS_PANE, title: 'ptc runs' })
+    return { text: 'ptc runs pane opened.' }
+  })
+
+  on('ui.render', { component: 'Pane', requestId: RUNS_PANE }, async ($, e) => {
+    const H = h as unknown as (tag: unknown, props: Record<string, unknown> | null, ...children: unknown[]) => unknown
+    const { Box, Text, Button, Code } = $.ui.resolve(e) as unknown as Record<string, unknown>
+    const props = e.props as unknown as { placement?: string; view?: { agentId?: string } }
+    const view = props.view?.agentId
+    const runs = (await read($, runsAtom)).filter(r => r.agentId === view).slice().reverse()
+    const flipped = new Set(await read($, runsOpenAtom))
+    if (props.placement === 'widget') {
+      const r = runs[0]
+      return H(Box, { flexDirection: 'column' },
+        H(Text, { bold: true, wrap: 'truncate-end' }, r ? r.title : 'No run_code programs yet.'),
+        ...(r ? [H(Text, { dimColor: true, wrap: 'truncate-end' }, runStatus(r) + ' · ' + callSummary(r))] : []),
+      ) as never
+    }
+    const head = runs.length === 0
+      ? [H(Text, { dimColor: true }, 'No run_code programs yet.')]
+      : [H(Text, { dimColor: true }, runs.length + (runs.length === 1 ? ' program' : ' programs') + ', newest first  '),
+         H(Button, { key: 'ptc-runs-clear', plain: true, dimColor: true, onPress: () => { void update($, runsAtom, () => []); void update($, runsOpenAtom, () => []) } }, 'Clear')]
+    const kids: unknown[] = [H(Box, { flexDirection: 'row' }, ...head)]
+    let budget = DRAW_BUDGET
+    runs.forEach((r, n) => {
+      const open = (n === 0) !== flipped.has(r.id)
+      const toggle = () => { void update($, runsOpenAtom, l => (l.includes(r.id) ? l.filter(x => x !== r.id) : [...l, r.id].slice(-100))) }
+      const parts: unknown[] = [
+        H(Button, { key: 'ptc-run-' + r.id, plain: true, onPress: toggle },
+          H(Text, { bold: true, wrap: 'wrap' }, (open ? '▾ ' : '▸ ') + r.title),
+          H(Text, { dimColor: true }, '  ' + runStatus(r))),
+        H(Text, { dimColor: true, wrap: 'truncate-end' }, '  ' + callSummary(r)),
+      ]
+      if (open) {
+        const cost = r.code.length + r.out.length + r.calls.length * 200
+        if (cost > budget) parts.push(H(Text, { dimColor: true }, '  (too long to draw next to the others: collapse another program)'))
+        else {
+          budget -= cost
+          parts.push(H(Text, { bold: true }, 'Code'), H(Code, { source: r.code || '(empty)', language: 'javascript' }))
+          if (r.calls.length > 0) {
+            parts.push(H(Text, { bold: true }, 'Tool calls (' + r.total + ')'))
+            for (const c of r.calls) parts.push(H(Text, { mono: true, wrap: 'truncate-end', dimColor: c.ok }, (c.ok ? '✓ ' : '✗ ') + c.t.padEnd(8) + ' ' + (c.a || '-') + '  ' + fmtMs(c.ms)))
+            if (r.total > r.calls.length) parts.push(H(Text, { dimColor: true }, '… ' + (r.total - r.calls.length) + ' more'))
+          }
+          parts.push(H(Text, { bold: true }, r.isDone ? (r.isError ? 'Output (error)' : 'Output') : 'Output'), H(Text, { mono: true, wrap: 'wrap', dimColor: !r.isDone }, r.isDone ? r.out || '(no output)' : 'running…'))
+        }
+      }
+      kids.push(H(Box, { flexDirection: 'column', marginTop: 1 }, ...parts))
+    })
+    return H(Box, { flexDirection: 'column' }, ...kids) as never
   })
 
   // Compaction (also what ctx-mod's window switch uses) and /clear end the conversation view these records rest on.
@@ -503,6 +960,8 @@ export const register: Register = (on, options) => {
     const readLimitRaw = ((await $.env.get('PTC_DSH_READ_LIMIT')) || '').trim()
     const dshReadLimit = /^\d+$/.test(readLimitRaw) && Number(readLimitRaw) > 0 ? Number(readLimitRaw) : undefined
     const logName = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
+    const runId = String((e as unknown as { tool_use_id?: string }).tool_use_id || logName)
+    await runStart($, { id: runId, title: String((e as unknown as { description?: unknown }).description ?? ''), code: String(input.code ?? ''), ...(agentId ? { agentId } : {}) }, runsPaneAuto)
     const readPartial = async () => {
       try {
         const pr = await $.process.run(['node', '-e', PARTIAL_READER], {
@@ -531,7 +990,7 @@ export const register: Register = (on, options) => {
       // fall back to PTC_RG, the installed skills path and PATH -- the generated hook never bakes a path in.
       const pluginRoot = $.plugin.root
       const bundledRg = typeof pluginRoot === 'string' && pluginRoot !== '' ? pluginRoot.replace(/[\\/]+$/, '') + '/bin/rg.exe' : undefined
-      const payload = { cwd, code: input.code, ...(bundledRg ? { rg: bundledRg } : {}), scope, sessionId, dsh, root: input.root, roRoots, readRoots, logName, dshReadLimit, dedup: dedupOn, dedupTag, dedupReset: !dedupLive, maxChars: input.maxChars ? Math.min(Math.max(Math.trunc(input.maxChars), 1000), 50000) : dsh ? 50000 : undefined }
+      const payload = { cwd, code: input.code, ...(bundledRg ? { rg: bundledRg } : {}), scope, sessionId, dsh, root: input.root, roRoots, readRoots, logName, dshReadLimit, dedup: dedupOn, dedupTag, dedupReset: !dedupLive, trace: true, maxChars: input.maxChars ? Math.min(Math.max(Math.trunc(input.maxChars), 1000), 50000) : dsh ? 50000 : undefined }
       startedAt = Date.now()
       const r = await $.process.run(['node', '-e', BOOT], {
         cwd,
@@ -545,10 +1004,13 @@ export const register: Register = (on, options) => {
         const extra = r.stdout ? '\n' + r.stdout.slice(0, 2000) : ''
         const partialTextOut = partialText(partial) + extra
         noteDedup(partialTextOut)
+        await runEnd($, runId, partialTextOut, true)
         return { result: [{ type: 'text', text: partialTextOut }], isError: true } as never
       }
-      const text = (r.stdout || '') + (r.stderr ? '\n[stderr] ' + r.stderr.slice(0, 2000) : '')
+      const split = splitTrace(r.stdout || '')
+      const text = split.text + (r.stderr ? '\n[stderr] ' + r.stderr.slice(0, 2000) : '')
       noteDedup(text)
+      await runEnd($, runId, text, r.exitCode !== 0, split)
       return { result: [{ type: 'text', text }], isError: r.exitCode !== 0 } as never
     } catch (err) {
       const msg = String((err as Error)?.message ?? err)
@@ -556,12 +1018,16 @@ export const register: Register = (on, options) => {
       const killed = Date.now() - startedAt >= timeoutMs * 0.9 && /time(d)?[ -]?out|timeout|killed|exceed|abort|still running/i.test(msg)
       if (killed) {
         const partial = await readPartial()
-        return { result: [{ type: 'text', text: partialText(partial) }], isError: true } as never
+        const killedText = partialText(partial)
+        await runEnd($, runId, killedText, true)
+        return { result: [{ type: 'text', text: killedText }], isError: true } as never
       }
       const note = ro
         ? '\n[RESULT_UNKNOWN] Read-only mode never changes project files.'
         : '\n[RESULT_UNKNOWN] The program may already have produced partial side effects (writes, edits, replace, batch). Inspect the files before retrying. For tools.batch, run tools.batch({action:"list"}) to find the job id (logs: <tmpdir>/cc-ptc/' + scope + '/jobs) and tools.batch({action:"resume", id}) to recover: unknown items are only checked, never redone.'
-      return { result: [{ type: 'text', text: 'run_code failed: ' + msg + note }], isError: true } as never
+      const failedText = 'run_code failed: ' + msg + note
+      await runEnd($, runId, failedText, true)
+      return { result: [{ type: 'text', text: failedText }], isError: true } as never
     }
   // Fail closed: if the hook itself throws or overruns, surface an error instead of silently skipping run_code.
   }).catch(async (_$, _e, next) => {
@@ -603,6 +1069,10 @@ export const register: Register = (on, options) => {
 
 // What the tests drive directly: the hooks need an engine, these do not.
 export const __test = {
+  formatJs,
+  splitTrace,
+  callSummary,
+  cleanText,
   configOf,
   newNudgeState,
   observeNudge,

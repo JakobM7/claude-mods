@@ -39,6 +39,19 @@ English port of [ptc-run](https://github.com/wdsewdser-bit/claude-code-mods/tree
 
 Edit `src/runner.js`, `src/broker.js` or `src/register.tpl.ts`, then run `node build.cjs` to regenerate `hooks/register.ts`. Tests: `node --test tests/` and `claude plugin test .`.
 
+## Runs pane
+
+Each `run_code` program shows up in the **ptc runs** pane beside the chat, newest first:
+
+- the description as its title, with status, duration and time;
+- one line naming the tools it called (`read ×3 · grep · sh ×2`, failures counted);
+- expanded (the newest by default; click a title to toggle): the code, formatted for reading and highlighted, every
+  `tools.*` call with its argument, outcome and duration, and the output the model got.
+
+The runner traces the calls only for the pane: the trace is stripped before the model sees the result. The pane opens
+at the first `run_code` of a session; turn that off with the `runsPane` option, and open it with `/ptc-runs`. The last
+25 runs are kept for the session.
+
 ## Output style
 
 The plugin ships the output style `concise-ptc` (shown as `ptc:concise-ptc`): concise answers plus rules for bundling as many steps as possible into one `run_code` program. Select it with `/output-style` or set `"outputStyle": "ptc:concise-ptc"` in `settings.json`. It keeps Claude Code's coding instructions.

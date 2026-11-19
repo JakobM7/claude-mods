@@ -1,11 +1,12 @@
 {
   "name": "ptc",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Programmatic tool calling: run_code runs a JS program that calls read/glob/grep/edit/bash in a sandbox and returns only the final value; large results spill to refs. English port of ptc-run (MIT, yadaz).",
   "author": {
     "name": "JakobM7"
   },
   "license": "MIT",
+  "types": "./types/index.d.ts",
   "userConfig": {
     "nudgeAfter": {
       "type": "number",
@@ -18,6 +19,12 @@
       "title": "Bash output cap (characters)",
       "description": "A Bash result over this keeps the first 60% and the last 30%; the middle becomes one marker line naming the file that holds the whole text under ~/.claude/ptc-run/overflow/. 0 turns it off. PTC_RUN_BASH_MAX overrides it.",
       "default": 8000
+    },
+    "runsPane": {
+      "type": "boolean",
+      "title": "Open the runs pane",
+      "description": "Opens the ptc runs pane (code, tool calls and output of each run_code program) at the first run_code of a session. /ptc-runs opens it at any time.",
+      "default": true
     }
   }
 }
