@@ -4,7 +4,7 @@ A Claude Code marketplace with two mods.
 
 | Mod | What it does |
 | --- | --- |
-| [step-meter](plugins/step-meter) | Status line with total steps and turn number; footer with input/output tokens and cache rate. |
+| [step-meter](plugins/step-meter) | Status line with total steps and turn number; footer with input/output tokens and cache rate. After a restart or resume it rebuilds the counts from the session transcript. |
 | [ptc](plugins/ptc) | Programmatic tool calling: one `run_code` tool runs a JavaScript program that batches file and shell calls. English port of [ptc-run](https://github.com/wdsewdser-bit/claude-code-mods/tree/main/ptc-run) (MIT, yadaz). Ships the output style `ptc:concise-ptc`: concise answers plus step-bundling rules. |
 
 ## Install

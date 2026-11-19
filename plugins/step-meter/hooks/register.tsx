@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { Counters, Stats } from '../types'
+import { rebuildStats } from './rebuild'
 
 const zero = (): Counters => ({ steps: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 })
 
@@ -66,6 +67,38 @@ async function changeStats($: EngineInterface, fn: (s: Stats) => Stats): Promise
   return null
 }
 
+const isEmpty = (s: Stats) => s.taskNumber === 0 && s.total.steps === 0
+
+/** Liest eine Datei zeilenweise, in Stücken unter der 4-MiB-Grenze von $.fs.read. */
+async function readLines($: EngineInterface, path: string): Promise<string[]> {
+  const { size } = await $.fs.stat(path)
+  const chunk = 2 * 1024 * 1024
+  const lines: string[] = []
+  let rest = ''
+  for (let offset = 0; offset < size; offset += chunk) {
+    const parts = (rest + (await $.fs.read(path, { offset, length: chunk }))).split('\n')
+    rest = parts.pop() ?? ''
+    for (const p of parts) lines.push(p)
+  }
+  if (rest) lines.push(rest)
+  return lines
+}
+
+/** Zählerstand aus dem Transkript der Hauptschleife und denen der Subagenten. */
+async function fromTranscript($: EngineInterface): Promise<Stats | null> {
+  const { transcriptPath } = await $.session.info()
+  if (!transcriptPath || !(await $.fs.exists(transcriptPath))) return null
+  const main = await readLines($, transcriptPath)
+  const dir = transcriptPath.replace(/\.jsonl$/, '') + '/subagents'
+  const agents: string[][] = []
+  if (await $.fs.exists(dir)) {
+    for (const f of await $.fs.list(dir)) {
+      if (f.kind === 'file' && f.name.endsWith('.jsonl')) agents.push(await readLines($, dir + '/' + f.name))
+    }
+  }
+  return rebuildStats(main, agents)
+}
+
 /** Gesamter Prompt-Input: ungecacht, aus dem Cache gelesen und in den Cache geschrieben. */
 const promptTokens = (c: Counters) => c.input + c.cacheRead + c.cacheWrite
 
@@ -90,9 +123,20 @@ const short = (n: number) => (n >= 10_000 && n < 1_000_000 ? Math.round(n / 1_00
 
 export const register: Register = on => {
   // Nach einem Reload oder Sessionstart die Statuszeile sofort wieder setzen.
+  // Ist der Zählerstand leer (Neustart, fortgesetzte Sitzung), aus dem Transkript neu aufbauen.
   on('session.start', async ($, e, next) => {
     const result = await next(e)
-    $.ui.status(tokenLine(await readStats($)))
+    let s = await readStats($)
+    if (isEmpty(s)) {
+      const rebuilt = await fromTranscript($).catch(err => {
+        $.ui.log('step-meter: transcript not read: ' + String(err), { to: 'debug' })
+        return null
+      })
+      if (rebuilt && !isEmpty(rebuilt)) {
+        s = (await changeStats($, cur => (isEmpty(cur) ? rebuilt : cur))) ?? s
+      }
+    }
+    $.ui.status(tokenLine(s))
     return result
   })
 
