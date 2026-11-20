@@ -123,18 +123,18 @@ const short = (n: number) => (n >= 10_000 && n < 1_000_000 ? Math.round(n / 1_00
 
 export const register: Register = on => {
   // Nach einem Reload oder Sessionstart die Statuszeile sofort wieder setzen.
-  // Ist der Zählerstand leer (Neustart, fortgesetzte Sitzung), aus dem Transkript neu aufbauen.
+  // Der Chat-Verlauf (Transkript) ist die Quelle der Wahrheit: bei jedem Start und Reload wird der Zählerstand
+  // daraus neu aufgebaut, auch nach Neustart, Fortsetzen, Zurückspulen oder Komprimieren. Danach zählt der
+  // Live-Zähler weiter. Ohne lesbares oder mit leerem Transkript bleibt der bisherige Stand.
   on('session.start', async ($, e, next) => {
     const result = await next(e)
     let s = await readStats($)
-    if (isEmpty(s)) {
-      const rebuilt = await fromTranscript($).catch(err => {
-        $.ui.log('step-meter: transcript not read: ' + String(err), { to: 'debug' })
-        return null
-      })
-      if (rebuilt && !isEmpty(rebuilt)) {
-        s = (await changeStats($, cur => (isEmpty(cur) ? rebuilt : cur))) ?? s
-      }
+    const rebuilt = await fromTranscript($).catch(err => {
+      $.ui.log('step-meter: transcript not read: ' + String(err), { to: 'debug' })
+      return null
+    })
+    if (rebuilt && !isEmpty(rebuilt)) {
+      s = (await changeStats($, () => rebuilt)) ?? s
     }
     $.ui.status(tokenLine(s))
     return result

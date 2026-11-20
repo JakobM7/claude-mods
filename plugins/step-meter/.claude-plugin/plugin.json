@@ -1,7 +1,9 @@
 {
   "name": "step-meter",
-  "version": "0.2.0",
-  "author": { "name": "JakobM7" },
-  "description": "Shows total steps and turn number in the status line, and input/output tokens and cache rate in the footer.",
+  "version": "0.3.0",
+  "author": {
+    "name": "JakobM7"
+  },
+  "description": "Shows total steps and turn number in the status line, and input/output tokens and cache rate in the footer. All figures are rebuilt from the chat transcript at every start.",
   "types": "./types/index.d.ts"
 }
