@@ -54,4 +54,4 @@ at the first `run_code` of a session; turn that off with the `runsPane` option, 
 
 ## Output style
 
-The plugin ships the output style `concise-ptc` (shown as `ptc:concise-ptc`): concise answers plus rules for bundling as many steps as possible into one `run_code` program. Select it with `/output-style` or set `"outputStyle": "ptc:concise-ptc"` in `settings.json`. It keeps Claude Code's coding instructions.
+The output style `concise-ptc` moved to its own mod, [concise-ptc](../concise-ptc). Install it next to ptc.

@@ -1,6 +1,6 @@
 {
   "name": "claude-mods",
-  "description": "Claude Code mods: step-meter (step and token meter) and ptc (programmatic tool calling).",
+  "description": "Claude Code mods: step-meter (step and token meter), ptc (programmatic tool calling) and concise-ptc (output style for ptc).",
   "owner": {
     "name": "JakobM7"
   },
@@ -14,6 +14,11 @@
       "name": "ptc",
       "source": "./plugins/ptc",
       "description": "Programmatic tool calling: run_code runs a JS program that batches read/grep/edit/bash calls in a sandbox. English port of ptc-run (MIT, yadaz)."
+    },
+    {
+      "name": "concise-ptc",
+      "source": "./plugins/concise-ptc",
+      "description": "Output style concise-ptc: concise answers, a visible step plan and step bundling with ptc run_code."
     }
   ]
 }

@@ -1,11 +1,12 @@
 # claude-mods
 
-A Claude Code marketplace with two mods.
+A Claude Code marketplace with three mods.
 
 | Mod | What it does |
 | --- | --- |
 | [step-meter](plugins/step-meter) | Status line with total steps and turn number; footer with input/output tokens and cache rate. After a restart or resume it rebuilds the counts from the session transcript. |
-| [ptc](plugins/ptc) | Programmatic tool calling: one `run_code` tool runs a JavaScript program that batches file and shell calls. English port of [ptc-run](https://github.com/wdsewdser-bit/claude-code-mods/tree/main/ptc-run) (MIT, yadaz). Ships the output style `ptc:concise-ptc`: concise answers plus step-bundling rules. |
+| [ptc](plugins/ptc) | Programmatic tool calling: one `run_code` tool runs a JavaScript program that batches file and shell calls. English port of [ptc-run](https://github.com/wdsewdser-bit/claude-code-mods/tree/main/ptc-run) (MIT, yadaz). |
+| [concise-ptc](plugins/concise-ptc) | Output style `concise-ptc:concise-ptc` for ptc: concise answers, a visible step plan with step markers and re-plans, step-bundling rules. |
 
 ## Install
 
@@ -19,6 +20,10 @@ At the prompt of a terminal session:
 /plugin install ptc --marketplace JakobM7/claude-mods
 ```
 
+```
+/plugin install concise-ptc --marketplace JakobM7/claude-mods
+```
+
 Answer `y` to add the marketplace, then pick a scope (user scope loads the mod in every session).
 
 From a shell:
@@ -26,6 +31,7 @@ From a shell:
 ```
 claude plugin install step-meter --marketplace JakobM7/claude-mods
 claude plugin install ptc --marketplace JakobM7/claude-mods
+claude plugin install concise-ptc --marketplace JakobM7/claude-mods
 ```
 
 In the desktop app, where `/plugin` does not run: click + next to the prompt box, then Plugins, Add marketplace with `JakobM7/claude-mods`, then Add plugin.
@@ -33,6 +39,8 @@ In the desktop app, where `/plugin` does not run: click + next to the prompt box
 This repository is private: installing needs read access on GitHub and a git credential for github.com on your machine (an SSH key, or `gh auth login` then `gh auth setup-git`).
 
 ## Notes
+
+- Updating: `claude plugin marketplace update claude-mods`, then `claude plugin update <mod>@claude-mods`. An update arrives only when the mod's version rises.
 
 - `ptc` needs Node.js and ripgrep (`rg`) on PATH.
 - Do not enable `ptc` together with `ptc-run`: both add the batching reminder and both clip Bash output.

@@ -1,0 +1,9 @@
+{
+  "name": "concise-ptc",
+  "version": "0.1.0",
+  "description": "Output style concise-ptc: concise answers, a visible step plan and step bundling with ptc run_code.",
+  "author": {
+    "name": "JakobM7"
+  },
+  "license": "MIT"
+}
