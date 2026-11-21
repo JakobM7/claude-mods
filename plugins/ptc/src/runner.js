@@ -2275,7 +2275,7 @@ const traced = (name, fn) => (...a) => {
   finally {
     traceDepth--;
     traceTotal++;
-    if (TRACE.length < TRACE_MAX) TRACE.push({ t: name, a: traceArg(name, a), ms: Date.now() - t0, ok });
+    if (TRACE.length < TRACE_MAX) TRACE.push({ t: name, a: traceArg(name, a), at: t0, ms: Date.now() - t0, ok });
   }
 };
 if (input.trace === true) for (const k of Object.keys(tools)) if (typeof tools[k] === "function" && k !== "help") tools[k] = traced(k, tools[k]);

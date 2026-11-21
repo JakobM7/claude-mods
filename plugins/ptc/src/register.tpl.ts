@@ -353,6 +353,25 @@ let pendingRemind: string | undefined
 // Display only: nothing here changes what the model sees. The runner reports its tool calls behind a record separator
 // (payload trace:true), the hook strips them off and keeps the last runs in $.state for the pane.
 const RUNS_PANE = 'ptc-runs'
+const MAP_PANE = 'ptc-work-map'
+const MAP_TITLE = 'PTC Work Map'
+const STATIONS = ['Files', 'Shell', 'Jobs', 'Other'] as const
+const station = (tool: string): typeof STATIONS[number] => {
+  if (/^(read|peek|grep|glob|ls|stat|exists|write|edit|replace|batch|diff)$/.test(tool)) return 'Files'
+  if (/^(sh|bash|shell|exec)$/.test(tool)) return 'Shell'
+  if (/^(parallel|job)$/.test(tool)) return 'Jobs'
+  return 'Other'
+}
+
+// Read the host's pane list on click, including native tab closes and panes kept across reloads.
+const togglePane = async ($: Eng, id: string, title: string): Promise<void> => {
+  try {
+    if ((await $.ui.panes()).some(pane => pane.id === id)) await $.ui.close({ id })
+    else await $.ui.open({ id, title })
+  } catch (error) {
+    debug($, 'PTC pane: ' + messageOf(error))
+  }
+}
 const RUNS_KEEP = 25
 const CODE_KEEP = 12000
 const OUT_HEAD = 4000
@@ -686,7 +705,7 @@ const splitTrace = (out: string): { text: string; calls: RunCall[]; total: numbe
     for (const c of raw.slice(0, CALLS_KEEP)) {
       if (c === null || typeof c !== 'object') continue
       const o = c as Record<string, unknown>
-      calls.push({ t: cleanText(String(o['t'] ?? '?')).slice(0, 40), a: cleanText(String(o['a'] ?? '')).slice(0, 160), ms: typeof o['ms'] === 'number' ? Math.max(0, Math.round(o['ms'])) : 0, ok: o['ok'] !== false })
+      calls.push({ t: cleanText(String(o['t'] ?? '?')).slice(0, 40), a: cleanText(String(o['a'] ?? '')).slice(0, 160), ...(typeof o['at'] === 'number' && Number.isFinite(o['at']) ? { at: o['at'] } : {}), ms: typeof o['ms'] === 'number' ? Math.max(0, Math.round(o['ms'])) : 0, ok: o['ok'] !== false })
     }
     return { text, calls, total: typeof d.n === 'number' ? Math.max(d.n, calls.length) : calls.length }
   } catch {
@@ -717,12 +736,13 @@ const callSummary = (r: Run): string => {
 const keepOut = (s: string): string =>
   s.length <= OUT_HEAD + OUT_TAIL ? s : s.slice(0, OUT_HEAD) + '\n… (' + (s.length - OUT_HEAD - OUT_TAIL) + ' chars not kept here) …\n' + s.slice(-OUT_TAIL)
 /** Records a program that is starting; opens the pane the first time in a session (unless turned off). Never throws. */
-const runStart = async ($: Eng, run: { id: string; title: string; code: string; agentId?: string }, autoOpen: boolean): Promise<void> => {
+const runStart = async ($: Eng, run: { id: string; title: string; code: string; root: string; agentId?: string }, autoOpen: boolean): Promise<void> => {
   try {
     const code = cleanText(formatJs(String(run.code ?? '')))
     const row: Run = {
       id: run.id,
       at: Date.now(),
+      root: cleanText(run.root).trim().slice(0, 260),
       title: cleanText(String(run.title ?? '')).replace(/\s+/g, ' ').trim().slice(0, 200) || 'run_code',
       code: code.length > CODE_KEEP ? code.slice(0, CODE_KEEP) + '\n// … ' + (code.length - CODE_KEEP) + ' more chars' : code,
       out: '',
@@ -795,6 +815,7 @@ export const register: Register = (on, options) => {
     })
     try {
       await $.command.register({ name: 'ptc-runs', description: 'Show the run_code programs of this session: code, tool calls and output' })
+      await $.command.register({ name: 'ptc-work-map', description: 'Show where and when PTC tool calls ran' })
     } catch (error) {
       debug($, 'command.register: ' + messageOf(error))
     }
@@ -810,6 +831,48 @@ export const register: Register = (on, options) => {
   on('command.run', { command: 'ptc-runs' }, async $ => {
     await $.ui.open({ id: RUNS_PANE, title: 'ptc runs' })
     return { text: 'ptc runs pane opened.' }
+  })
+
+  on('command.run', { command: 'ptc-work-map' }, async $ => {
+    await $.ui.open({ id: MAP_PANE, title: MAP_TITLE })
+    return { text: 'PTC Work Map opened.' }
+  })
+
+  on('ui.render', { component: 'AbovePrompt', plugin: 'ptc' }, ($, e, next) => {
+    if (e.props.hasSurvey) return next(e)
+    const { Box, Button } = $.ui.resolve(e)
+    return h(Box, { flexDirection: 'row', gap: 1 },
+      h(Button, { key: 'ptc-toggle-runs', onPress: () => togglePane($, RUNS_PANE, 'ptc runs') }, 'PTC Runs'),
+      h(Button, { key: 'ptc-toggle-map', onPress: () => togglePane($, MAP_PANE, MAP_TITLE) }, MAP_TITLE)) as never
+  })
+
+  on('ui.render', { component: 'Pane', requestId: MAP_PANE }, async ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    const agent = e.props.view?.agentId
+    const runs = (await getRuns($)).filter(r => !agent || r.agentId === agent).reverse()
+    const counts = new Map(STATIONS.map(s => [s, 0]))
+    for (const r of runs) for (const c of r.calls) {
+      const key = station(c.t)
+      counts.set(key, (counts.get(key) ?? 0) + 1)
+    }
+    const active = runs.filter(r => !r.isDone)
+    const summary = active.length + ' running · ' + runs.length + ' retained runs'
+    if (e.props.placement === 'widget') return h(Text, { wrap: 'truncate-end' }, summary) as never
+    const recent = [...active, ...runs.filter(r => r.isDone)].slice(0, 8)
+    const children = recent.map(r => h(Box, { key: r.id, flexDirection: 'column', marginTop: 1 },
+      h(Text, { bold: true, wrap: 'wrap' }, runStatus(r) + ' · ' + r.title + (r.agentId ? ' · agent ' + r.agentId : '')),
+      ...(r.root ? [h(Text, { dimColor: true, wrap: 'wrap' }, 'Root: ' + r.root)] : []),
+      ...r.calls.slice(0, 6).map((c, i) => h(Text, { key: String(i), wrap: 'wrap' },
+        (i + 1) + '. ' + (c.at === undefined ? '—' : clock(c.at)) + ' · ' + station(c.t) + ' · ' + (c.ok ? '✓ ' : '✗ ') + c.t + (c.a ? ' · ' + c.a : '') + ' · ' + fmtMs(c.ms))),
+      ...(!r.isDone ? [h(Text, { dimColor: true }, 'Tool calls appear when the run finishes.')]
+        : r.total === 0 ? [h(Text, { dimColor: true }, r.isError ? 'No tool trace recorded.' : 'No tool calls.')]
+        : r.total > 6 ? [h(Text, { dimColor: true }, '+' + (r.total - 6) + ' more calls in this run')] : []),
+    ))
+    return h(Box, { flexDirection: 'column' },
+      h(Text, { bold: true }, 'PTC work stations'),
+      ...STATIONS.map((s, i) => h(Text, { key: s, mono: true }, (i === STATIONS.length - 1 ? '└─ ' : '├─ ') + s + ' · ' + counts.get(s))),
+      h(Text, { dimColor: true, wrap: 'wrap' }, summary + ' · recorded calls only'),
+      ...(children.length ? children : [h(Text, { dimColor: true }, 'No run_code programs yet.')])) as never
   })
 
   on('ui.render', { component: 'Pane', requestId: RUNS_PANE }, async ($, e) => {
@@ -979,7 +1042,7 @@ export const register: Register = (on, options) => {
     const dshReadLimit = /^\d+$/.test(readLimitRaw) && Number(readLimitRaw) > 0 ? Number(readLimitRaw) : undefined
     const logName = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10)
     const runId = String((e as unknown as { tool_use_id?: string }).tool_use_id || logName)
-    await runStart($, { id: runId, title: String((e as unknown as { description?: unknown }).description ?? ''), code: String(input.code ?? ''), ...(agentId ? { agentId } : {}) }, runsPaneAuto)
+    await runStart($, { id: runId, title: String((e as unknown as { description?: unknown }).description ?? ''), code: String(input.code ?? ''), root: typeof input.root === 'string' ? input.root : cwd, ...(agentId ? { agentId } : {}) }, runsPaneAuto)
     const readPartial = async () => {
       try {
         const pr = await $.process.run(['node', '-e', PARTIAL_READER], {

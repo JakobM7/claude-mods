@@ -73,7 +73,7 @@ test('a run_code call shows in the pane with its tool calls, and the model never
     opened.push(e)
     return { value: { isPlaced: true } }
   })
-  const trace = { v: 1, n: 2, calls: [{ t: 'read', a: 'src/a.ts', ms: 3, ok: true }, { t: 'sh', a: 'npm test', ms: 1500, ok: false }] }
+  const trace = { v: 1, n: 2, calls: [{ t: 'read', a: 'src/a.ts', at: new Date(2026, 1, 1, 12, 34, 56).getTime(), ms: 3, ok: true }, { t: 'sh', a: 'npm test', ms: 1500, ok: false }] }
   on('process.run', () => ({ value: { exitCode: 0, stdout: 'hello world\n\u001ePTC-TRACE:' + JSON.stringify(trace) + '\u001e', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   await $.session.start({ cwd: 'C:/work/proj', surface: 'desktop', isInteractive: true } as never)
   const res = await $.tool.call({ tool: 'mcp__ptc__run_code', code: 'const a=1;if(a){tools.read({path:"src/a.ts"})}', description: 'Read the sources' } as never)
@@ -88,6 +88,11 @@ test('a run_code call shows in the pane with its tool calls, and the model never
     expect((await ui.find({ type: 'Text', text: /npm test/ }))?.text).toContain('✗ sh')
     expect((await ui.find({ type: 'Text', text: /hello world/ }))?.text).toContain('hello world')
     await ui.unmount()
+    const map = await $.ui.mount({ ...PANE, requestId: 'ptc-work-map', surface } as never)
+    expect((await map.find({ type: 'Text', text: /Files · 1/ }))?.text).toContain('Files · 1')
+    expect((await map.find({ type: 'Text', text: /src\/a.ts/ }))?.text).toContain('12:34:56 · Files · ✓ read')
+    expect((await map.find({ type: 'Text', text: /npm test/ }))?.text).toContain('Shell · ✗ sh')
+    await map.unmount()
   }
 })
 
@@ -96,4 +101,29 @@ test('an empty pane says so', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' } as never)
   expect((await ui.find({ type: 'Text', text: /No run_code/ }))?.text).toBe('No run_code programs yet.')
   await ui.unmount()
+})
+
+test('prompt buttons independently toggle both panes, following native closes', async ($, on) => {
+  const panes = new Map<string, string>()
+  on('ui.panes', () => ({ value: [...panes].map(([id, title]) => ({ id, title, isPlaced: true, isFocused: false, isShown: true })) }))
+  on('ui.open', (_$, e) => { panes.set(e.id, e.title ?? e.id); return { value: { isPlaced: true } } })
+  on('ui.close', (_$, e) => { panes.delete(e.id); return { value: undefined } })
+  const ui = await $.ui.mount({ plugin: 'ptc', component: 'AbovePrompt', surface: 'desktop', props: { hasSurvey: false } } as never)
+  try {
+    expect(await ui.find({ key: 'ptc-toggle-runs' })).toBeDefined()
+    expect(await ui.find({ key: 'ptc-toggle-map' })).toBeDefined()
+    await ui.press({ key: 'ptc-toggle-runs' })
+    await ui.press({ key: 'ptc-toggle-map' })
+    expect([...panes.keys()]).toEqual(['ptc-runs', 'ptc-work-map'])
+    await ui.press({ key: 'ptc-toggle-runs' })
+    expect([...panes.keys()]).toEqual(['ptc-work-map'])
+    await ui.press({ key: 'ptc-toggle-map' })
+    expect([...panes.keys()]).toEqual([])
+    await ui.press({ key: 'ptc-toggle-map' })
+    panes.delete('ptc-work-map') // The host also lets the person close a tab directly.
+    await ui.press({ key: 'ptc-toggle-map' })
+    expect([...panes.keys()]).toEqual(['ptc-work-map'])
+  } finally {
+    await ui.unmount()
+  }
 })

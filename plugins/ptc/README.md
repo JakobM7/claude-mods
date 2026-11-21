@@ -52,6 +52,15 @@ The runner traces the calls only for the pane: the trace is stripped before the 
 at the first `run_code` of a session; turn that off with the `runsPane` option, and open it with `/ptc-runs`. The last
 25 runs are kept for the session.
 
+## PTC Work Map
+
+Use the **PTC Runs** and **PTC Work Map** buttons above the prompt to open or close either pane independently.
+You can also open the map with `/ptc-work-map`. It groups calls by station and shows the latest runs with their
+requested workspace root and each sampled call's start time, target, duration and outcome. Running programs
+appear immediately; their tool calls appear when the runner returns its trace. The map shows up to eight runs and
+six calls per run; station counts cover all retained trace entries. Older calls without timestamps show a dash.
+The separately installed Lot Map mod is not changed.
+
 ## Output style
 
 The output style `concise-ptc` moved to its own mod, [concise-ptc](../concise-ptc). Install it next to ptc.
