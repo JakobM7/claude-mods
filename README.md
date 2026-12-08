@@ -1,11 +1,12 @@
 # claude-mods
 
-A Claude Code marketplace with three mods.
+A Claude Code marketplace with four mods.
 
 | Mod | What it does |
 | --- | --- |
 | [step-meter](plugins/step-meter) | Status line with total steps and turn number; footer with input/output tokens and cache rate. After a restart or resume it rebuilds the counts from the session transcript. |
 | [ptc](plugins/ptc) | Programmatic tool calling: one `run_code` tool runs a JavaScript program that batches file and shell calls. English port of [ptc-run](https://github.com/wdsewdser-bit/claude-code-mods/tree/main/ptc-run) (MIT, yadaz). |
+| [dual-agent](plugins/dual-agent) | `/dual on`: the session and one continuous worker session on a cheaper model act as one agent. The worker reads, edits, runs and tests, hands back chosen context, a backlog and the git diff, and is compacted after each task. A Worker pane shows its progress. |
 | [concise-ptc](plugins/concise-ptc) | Output style `concise-ptc:concise-ptc` for ptc: concise answers, a visible step plan with step markers and re-plans, step-bundling rules. |
 
 ## Install

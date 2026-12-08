@@ -1,6 +1,6 @@
 {
   "name": "claude-mods",
-  "description": "Claude Code mods: step-meter (step and token meter), ptc (programmatic tool calling) and concise-ptc (output style for ptc).",
+  "description": "Claude Code mods: step-meter (step and token meter), ptc (programmatic tool calling), concise-ptc (output style for ptc) and dual-agent (lead + executor sessions).",
   "owner": {
     "name": "JakobM7"
   },
@@ -19,6 +19,11 @@
       "name": "concise-ptc",
       "source": "./plugins/concise-ptc",
       "description": "Output style concise-ptc: concise answers, a visible step plan and step bundling with ptc run_code."
+    },
+    {
+      "name": "dual-agent",
+      "source": "./plugins/dual-agent",
+      "description": "Main agent plus one continuous worker session that acts as its hands. Switch on with /dual on."
     }
   ]
 }
