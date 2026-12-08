@@ -2,14 +2,26 @@ import type { EngineInterface } from 'claude-code'
 
 export type Role = 'main' | 'worker'
 
-export const PANE = 'dual-agent-worker'
-
 let cachedRole: Role | undefined
 
-/** The worker is a separate claude -p process started with DUAL_AGENT_ROLE=worker. */
+export async function dataDir($: EngineInterface): Promise<string> {
+  return (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA ?? ''
+}
+
+/** A session is a worker once its marker file exists (written when its start brief arrived). */
 export async function roleOf($: EngineInterface): Promise<Role> {
-  if (!cachedRole) cachedRole = (await $.env.get('DUAL_AGENT_ROLE')) === 'worker' ? 'worker' : 'main'
+  if (cachedRole) return cachedRole
+  try {
+    await $.fs.read(`${await dataDir($)}/workers/${await $.session.id()}.json`)
+    cachedRole = 'worker'
+  } catch {
+    cachedRole = 'main'
+  }
   return cachedRole
+}
+
+export function setRole(r: Role) {
+  cachedRole = r
 }
 
 export const num = (v: unknown, d: number) => (typeof v === 'number' && v >= 0 ? v : d)
@@ -18,23 +30,6 @@ export const oneLine = (s: string, n: number) => {
   const t = s.replace(/\s+/g, ' ').trim()
   return t.length > n ? t.slice(0, n) + '…' : t
 }
-
-/** One entry the worker shares with the main agent. */
-export type Share = { note: string; source: string; text: string }
-export type BacklogEntry = { kind: string; text: string; at: string }
-
-/** What one worker run writes for the main agent (the out file). */
-export type RunOut = {
-  shares: Share[]
-  backlog: BacklogEntry[]
-  finish?: { report: string }
-  ask?: string
-  escalated?: string
-  transcript?: string
-  lastCall?: number
-}
-
-export const emptyOut = (): RunOut => ({ shares: [], backlog: [] })
 
 export async function readText($: EngineInterface, path: string): Promise<string> {
   const r = await $.fs.read(path)

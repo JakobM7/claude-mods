@@ -1,6 +1,6 @@
 {
   "name": "claude-mods",
-  "description": "Claude Code mods: step-meter (step and token meter), ptc (programmatic tool calling), concise-ptc (output style for ptc) and dual-agent (lead + executor sessions).",
+  "description": "Claude Code mods: step-meter (step and token meter), ptc (programmatic tool calling), concise-ptc (output style for ptc) and dual-agent (main agent + worker side session).",
   "owner": {
     "name": "JakobM7"
   },
@@ -23,7 +23,7 @@
     {
       "name": "dual-agent",
       "source": "./plugins/dual-agent",
-      "description": "Main agent plus one continuous worker session that acts as its hands. Switch on with /dual on."
+      "description": "Main agent plus a worker side session (normal chat beside it, model you choose) that acts as its hands. Switch on with /dual on."
     }
   ]
 }

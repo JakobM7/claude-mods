@@ -1,51 +1,45 @@
 {
   "name": "dual-agent",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "author": {
     "name": "JakobM7"
   },
-  "description": "Main agent plus one continuous worker session that acts as its hands. Switch on with /dual on.",
+  "description": "Main agent plus a worker side session (normal chat beside it, model you choose) that acts as its hands. Switch on with /dual on.",
   "userConfig": {
     "autoStart": {
       "type": "boolean",
       "title": "Start in dual mode",
-      "description": "Turn dual mode on in every new session. Otherwise use /dual on, or start with DUAL_AGENT=on.",
+      "description": "Turn dual mode on in every new main session. Otherwise use /dual on.",
       "default": false
     },
     "workerModel": {
       "type": "string",
-      "title": "Executor model",
-      "description": "Model id or alias passed to claude -p --model for the executor session.",
-      "default": "haiku"
-    },
-    "workerPermissionMode": {
-      "type": "string",
-      "title": "Executor permission mode",
-      "description": "Passed to claude -p --permission-mode. The executor cannot ask anyone, so modes that ask deny instead.",
-      "default": "bypassPermissions"
+      "title": "Worker model",
+      "description": "Model id from the model picker that a new worker session starts with (e.g. claude-haiku-5-5, claude-sonnet-5-5). Change it later in the worker's own model picker, with /dual model <id>, or per start with /dual on <id>.",
+      "default": "claude-haiku-5-5"
     },
     "workerTools": {
       "type": "string",
-      "title": "Executor tools",
-      "description": "Comma-separated tool names the executor is shown, besides its hand-back tools. A name matches a tool exactly or as the last part of an mcp__ name (run_code matches mcp__ptc__run_code).",
+      "title": "Worker tools",
+      "description": "Comma-separated tool names the worker is shown, besides its hand-back tools. A name matches a tool exactly or as the last part of an mcp__ name (run_code matches mcp__ptc__run_code).",
       "default": "run_code,Read,Edit,Write,Bash,Glob,Grep"
     },
     "maxMinutes": {
       "type": "number",
       "title": "Time limit per task (minutes)",
-      "description": "The executor is stopped and the lead woken after this long on one task.",
+      "description": "The worker is stopped and the main agent woken after this long on one task.",
       "default": 20
     },
     "maxFailures": {
       "type": "number",
       "title": "Failed tool calls in a row",
-      "description": "After this many consecutive failed tool calls the executor stops and the lead is woken.",
+      "description": "After this many consecutive failed tool calls the worker stops and the main agent is woken.",
       "default": 4
     },
     "diffMaxChars": {
       "type": "number",
       "title": "Diff cap (characters)",
-      "description": "The git diff handed to the lead is cut after this many characters.",
+      "description": "The git diff handed to the main agent is cut after this many characters.",
       "default": 40000
     },
     "keepToolCalls": {
